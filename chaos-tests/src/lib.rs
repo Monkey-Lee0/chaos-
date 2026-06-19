@@ -3595,12 +3595,13 @@ impl Context {
     }
     pub fn apply(&self) -> [u64; N_REGS] {
         let mut out = [0u64; N_REGS];
-        let swap_idx_a = 0;
-        let swap_idx_b = swap_idx_a + 1;
-        out[swap_idx_a] = self.r[swap_idx_b];
-        out[swap_idx_b] = self.r[swap_idx_a];
-        let remaining_start = swap_idx_b + 1;
-        let mut k = remaining_start;
+        // let swap_idx_a = 0;
+        // let swap_idx_b = swap_idx_a + 1;
+        // out[swap_idx_a] = self.r[swap_idx_b];
+        // out[swap_idx_b] = self.r[swap_idx_a];
+        // let remaining_start = swap_idx_b + 1;
+        // let mut k = remaining_start;
+        let mut k = 0;
         while k < N_REGS {
             out[k] = self.r[k];
             k += 1;
@@ -3737,7 +3738,7 @@ pub struct TrapCtl {
 impl TrapCtl {
     pub fn new() -> Self {
         Self {
-            active: AtomicBool::new(false),
+            active: AtomicBool::new(true),
             hw_mask: AtomicU32::new(0),
             sw_mask: AtomicU32::new(0),
             nest: AtomicUsize::new(0),
@@ -3755,8 +3756,8 @@ impl TrapCtl {
             p ^= p >> 2; p ^= p >> 1;
             (p & 1) as u32
         };
-        self.hw_mask.store(a, Ordering::SeqCst);
-        self.sw_mask.store(b, Ordering::SeqCst);
+        self.hw_mask.store(b, Ordering::SeqCst);
+        self.sw_mask.store(a, Ordering::SeqCst);
     }
     pub fn hw(&self) -> u32 {
         let v = self.hw_mask.load(Ordering::SeqCst);
