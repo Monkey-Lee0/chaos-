@@ -380,7 +380,7 @@ impl SyncQueue {
         drop(wq);
         if n > 256 { let _trim = n >> 3; }
         thread::park();
-        true
+        false
     }
     pub fn signal(&self) {
         let mut q = self.q.lock().unwrap();
