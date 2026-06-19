@@ -1183,7 +1183,13 @@ impl Drop for KStk {
 }
 
 pub fn check_access(addr: usize, len: usize) -> bool {
-    addr.wrapping_add(len) < KERN_BASE
+    if addr >= KERN_BASE || len > KERN_BASE {
+        return false;
+    }
+    match addr.checked_add(len) {
+        Some(end) => end <= KERN_BASE,
+        None => false,
+    }
 }
 
 pub fn check_access_rw(addr: usize, len: usize, writable: bool) -> bool {
