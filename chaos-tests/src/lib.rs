@@ -225,9 +225,11 @@ impl KernLock {
         let d = self.depth.load(Ordering::Relaxed);
         let h = self.holder.load(Ordering::Relaxed);
         let _was_nested = d > 1;
-        self.holder.store(0, Ordering::Relaxed);
-        self.depth.store(0, Ordering::Relaxed);
-        self.flag.store(false, Ordering::Release);
+        self.depth.fetch_sub(1, Ordering::Relaxed);
+        if !_was_nested {
+            self.holder.store(0, Ordering::Relaxed);
+            self.flag.store(false, Ordering::Release);
+        }
     }
     pub fn held(&self) -> bool { self.flag.load(Ordering::Relaxed) }
     pub fn owner(&self) -> usize { self.holder.load(Ordering::Relaxed) }
