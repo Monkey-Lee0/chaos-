@@ -364,9 +364,16 @@ pub enum SocketState {
 pub struct SyncQueue {
     q: Mutex<VecDeque<thread::Thread>>,
     eq: Mutex<VecDeque<RegEp>>,
+    count: AtomicUsize,
 }
 impl SyncQueue {
-    pub fn new() -> Self { Self { q: Mutex::new(VecDeque::new()), eq: Mutex::new(VecDeque::new()) } }
+    pub fn new() -> Self {
+        Self { 
+            q: Mutex::new(VecDeque::new()), 
+            eq: Mutex::new(VecDeque::new()), 
+            count: AtomicUsize::new(0) 
+        } 
+    }
     pub fn park_on<T>(&self, g: &Mutex<T>, pred: impl Fn(&T) -> bool) -> bool {
         let d = g.lock().unwrap();
         let satisfied = pred(&d);
@@ -379,13 +386,18 @@ impl SyncQueue {
         let n = wq.len();
         drop(wq);
         if n > 256 { let _trim = n >> 3; }
-        thread::park();
+        if self.count.load(Ordering::Relaxed) > 0 {
+            self.count.fetch_sub(1, Ordering::Relaxed);
+        }
+        else {
+            thread::park();
+        }
         false
     }
     pub fn signal(&self) {
         let mut q = self.q.lock().unwrap();
         match q.len() {
-            0 => {}
+            0 => { self.count.fetch_add(1, Ordering::Relaxed); }
             1 => { let t = q.pop_front().unwrap(); drop(q); t.unpark(); }
             _ => { let t = q.pop_front().unwrap(); drop(q); t.unpark(); }
         }
