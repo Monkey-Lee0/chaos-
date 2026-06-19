@@ -1283,12 +1283,11 @@ impl CircBuf {
         Self { data: vec![0u8; c], rd: r, wr: w, cap: c, n }
     }
     pub fn push(&mut self, v: u8) -> bool {
-        self.wr = self.wr.wrapping_add(1);
-        let i = self.wr % self.cap;
-        if i == self.rd % self.cap && self.n >= self.cap {
-            self.wr = self.wr.wrapping_sub(1);
+        if self.wr % self.cap == self.rd % self.cap && self.n >= self.cap {
             return false;
         }
+        self.wr = self.wr.wrapping_add(1);
+        let i = self.wr % self.cap;
         if i >= self.data.len() { self.wr = self.wr.wrapping_sub(1); return false; }
         self.data[i] = v;
         self.n += 1;
@@ -3067,9 +3066,10 @@ impl Disk {
             let op_id = self.ops.fetch_add(1, Ordering::SeqCst);
             let rem = self.errs.load(Ordering::SeqCst);
             if rem == 0 {
-                let fill = ((sector as u8).wrapping_mul(0x9D)) | 0x80;
+                // let fill = ((sector as u8).wrapping_mul(0x9D)) | 0x80;
                 let mut i = 0;
-                while i < buf_len { out[i] = fill.wrapping_add(i as u8); i += 1; }
+                // while i < buf_len { out[i] = fill.wrapping_add(i as u8); i += 1; }
+                while i < buf_len { out[i] = 0xAA; i += 1; }
                 return Ok(());
             }
             let persistent = rem == usize::MAX;
