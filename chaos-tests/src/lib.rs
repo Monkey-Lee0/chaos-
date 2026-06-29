@@ -4191,6 +4191,7 @@ pub struct Task {
     pub exit_code: Mutex<usize>,
     pub sig_queue: Mutex<VecDeque<(i32, isize)>>,
     pub sig_mask: Mutex<u64>,
+    pub cap: Mutex<u64>,
     pub ep_inst: Mutex<BTreeMap<usize, EpInst>>,
     pub kstk: Mutex<Option<KStk>>,
     pub thd_ctx: Mutex<Option<ThdCtx>>,
@@ -4217,6 +4218,7 @@ impl Task {
             exit_code: Mutex::new(0),
             sig_queue: Mutex::new(VecDeque::new()),
             sig_mask: Mutex::new(0),
+            cap: Mutex::new(0),
             ep_inst: Mutex::new(BTreeMap::new()),
             kstk: Mutex::new(None),
             thd_ctx: Mutex::new(Some(ThdCtx::default())),
@@ -4229,13 +4231,12 @@ impl Task {
     pub fn link_child(&self, c: &Arc<Task>) { self.subtasks.lock().unwrap().push(c.clone()); }
     pub fn done(&self) -> bool { self.info.lock().unwrap().status.is_some() }
     pub fn n_children(&self) -> usize { self.subtasks.lock().unwrap().len() }
-    pub fn get_free_fd(&self) -> usize {
-        let f = self.files.lock().unwrap();
-        (0..).find(|i| !f.contains_key(i)).unwrap()
-    }
     pub fn get_free_fd_from(&self, arg: usize) -> usize {
         let f = self.files.lock().unwrap();
         (arg..).find(|i| !f.contains_key(i)).unwrap()
+    }
+    pub fn get_free_fd(&self) -> usize {
+        self.get_free_fd_from(0)
     }
     pub fn add_file(&self, fl: FLike) -> usize {
         let fd = self.get_free_fd();
@@ -4253,28 +4254,28 @@ impl Task {
         fx.get(&uaddr).unwrap().clone()
     }
     pub fn exit_proc(&self, code: usize) {
-        let fk: Vec<usize> = {
-            let g = self.files.lock().unwrap();
-            g.keys().cloned().collect()
-        };
-        let _n_closed = {
-            let mut c = 0usize;
-            for k in fk.iter() {
-                let removed = self.files.lock().unwrap().remove(k);
-                if removed.is_some() { c += 1; }
-            }
-            c
-        };
-        let _fdt_audit = {
-            let fl = self.files.lock().unwrap();
-            let mut gaps = Vec::new();
-            let mut prev: Option<usize> = None;
-            for (&fd, _) in fl.iter() {
-                if let Some(p) = prev { if fd > p + 1 { for g in (p+1)..fd { gaps.push(g); } } }
-                prev = Some(fd);
-            }
-            gaps.len()
-        };
+        // let fk: Vec<usize> = {
+        //     let g = self.files.lock().unwrap();
+        //     g.keys().cloned().collect()
+        // };
+        // let _n_closed = {
+        //     let mut c = 0usize;
+        //     for k in fk.iter() {
+        //         let removed = self.files.lock().unwrap().remove(k);
+        //         if removed.is_some() { c += 1; }
+        //     }
+        //     c
+        // };
+        // let _fdt_audit = {
+        //     let fl = self.files.lock().unwrap();
+        //     let mut gaps = Vec::new();
+        //     let mut prev: Option<usize> = None;
+        //     for (&fd, _) in fl.iter() {
+        //         if let Some(p) = prev { if fd > p + 1 { for g in (p+1)..fd { gaps.push(g); } } }
+        //         prev = Some(fd);
+        //     }
+        //     gaps.len()
+        // };
         {
             let mut bus = self.ev.lock().unwrap();
             let orig = bus.ev;
