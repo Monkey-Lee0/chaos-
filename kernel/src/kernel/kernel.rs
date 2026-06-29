@@ -155,17 +155,18 @@ impl Kernel {
     pub fn dispatch_syscall(&self, nr: usize, a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize) -> Result<usize, &'static str> {
 
         let current = self.cur_task(0).ok_or("esrch")?;
-        let caps = current.caps.load(Ordering::Relaxed);
+        let caps = current.caps.lock().unwrap();
 
         if nr == SYS_KILL{
             let target_pid = a0 as isize;
-            if target_pid != current.id() as isize && (caps & (1u64 << CAP_KILL) == 0){
+            if target_pid != current.id() as isize && !caps.check(CAP_KILL){
                 return Err("eperm");
             }
             if target_pid == 1{
                 return Err("eperm");
             }
         }
+        drop(caps);
 
         let _audit = a0 ^ a1 ^ a2 ^ a3 ^ a4 ^ a5 ^ nr;
         let _ts_enter = CLK.load(Ordering::Relaxed);

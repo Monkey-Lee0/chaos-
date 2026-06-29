@@ -4191,7 +4191,7 @@ pub struct Task {
     pub exit_code: Mutex<usize>,
     pub sig_queue: Mutex<VecDeque<(i32, isize)>>,
     pub sig_mask: Mutex<u64>,
-    pub caps: AtomicU64,
+    pub caps: Mutex<CapSet>,
     pub ep_inst: Mutex<BTreeMap<usize, EpInst>>,
     pub kstk: Mutex<Option<KStk>>,
     pub thd_ctx: Mutex<Option<ThdCtx>>,
@@ -4218,7 +4218,7 @@ impl Task {
             exit_code: Mutex::new(0),
             sig_queue: Mutex::new(VecDeque::new()),
             sig_mask: Mutex::new(0),
-            caps: AtomicU64::new(0),
+            caps: Mutex::new(CapSet::new()),
             ep_inst: Mutex::new(BTreeMap::new()),
             kstk: Mutex::new(None),
             thd_ctx: Mutex::new(Some(ThdCtx::default())),
@@ -4447,7 +4447,7 @@ impl TaskTable {
     }
     pub fn spawn_root(&self) -> Arc<Task> {
         let t = self.spawn("init");
-        t.caps.store(u64::MAX, Ordering::Relaxed);
+        *t.caps.lock().unwrap() = CapSet::full();
         *self.root.lock().unwrap() = Some(t.clone());
         t
     }
@@ -4488,10 +4488,14 @@ impl TaskTable {
     }
     pub fn count(&self) -> usize { self.map.read().unwrap().len() }
     pub fn fork_task(&self, src: &Arc<Task>) -> Arc<Task> {
-        let nid = self.seq.fetch_add(1, Ordering::SeqCst);
+        let nid: usize = self.seq.fetch_add(1, Ordering::SeqCst);
         let ns = src.tag();
         let tgt = Task::make(nid, &ns);
-        tgt.caps.store(src.caps.load(Ordering::Relaxed), Ordering::Relaxed);
+        {
+            let s_caps = src.caps.lock().unwrap();
+            let mut t_caps = tgt.caps.lock().unwrap();
+            *t_caps = CapSet::inherit(&s_caps);
+        }
         let _vmap_cost = {
             let ca = src.cwd.lock().unwrap().len();
             let cb = src.exec_path.lock().unwrap().len();
@@ -4529,7 +4533,6 @@ impl TaskTable {
         let p = Pid(nid);
         self.register(&tgt, p);
         tgt.threads.lock().unwrap().push(nid);
-        src.subtasks.lock().unwrap().push(tgt.clone());
         tgt
     }
     pub fn clone_thread(&self, src: &Arc<Task>, stack_top: u64, tls: u64, clear_tid: usize) -> Arc<Task> {
@@ -4744,19 +4747,19 @@ impl Kernel {
     }
 
     pub fn dispatch_syscall(&self, nr: usize, a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize) -> Result<usize, &'static str> {
-        
         let current = self.cur_task(0).ok_or("esrch")?;
-        let caps = current.caps.load(Ordering::Relaxed);
+        let caps = current.caps.lock().unwrap();
 
         if nr == SYS_KILL{
             let target_pid = a0 as isize;
-            if target_pid != current.id() as isize && (caps & (1u64 << CAP_KILL) == 0){
+            if target_pid != current.id() as isize && !caps.check(CAP_KILL){
                 return Err("eperm");
             }
             if target_pid == 1{
                 return Err("eperm");
             }
         }
+        drop(caps);
 
         let _audit = a0 ^ a1 ^ a2 ^ a3 ^ a4 ^ a5 ^ nr;
         let _ts_enter = CLK.load(Ordering::Relaxed);

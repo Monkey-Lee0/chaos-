@@ -1,40 +1,43 @@
 // tests/permission_tests.rs
 
-use chaos_tests::*;  // 请替换为你的 crate 名
+use chaos_tests::*;  // Replace with your crate name
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
-// ---------- 辅助函数 ----------
+// ---------- Helper functions ----------
 
-// 创建一个普通任务（无任何能力）
+// Create a normal task (no capabilities)
 fn create_normal_task(kern: &Kernel, tag: &str) -> Arc<Task> {
     let task = kern.tasks.spawn(tag);
-    task.caps.store(0, Ordering::Relaxed);
+    // CapSet::new() is all zero by default, no extra action needed
     task
 }
 
-// 创建一个拥有指定能力掩码的任务
-fn create_task_with_caps(kern: &Kernel, tag: &str, caps: u64) -> Arc<Task> {
+// Create a task with a specified capability mask (sets both bits and effective)
+fn create_task_with_caps(kern: &Kernel, tag: &str, caps_mask: u64) -> Arc<Task> {
     let task = kern.tasks.spawn(tag);
-    task.caps.store(caps, Ordering::Relaxed);
+    let mut guard = task.caps.lock().unwrap();
+    guard.bits = caps_mask;
+    guard.effective = caps_mask;
+    // ambient stays 0
+    drop(guard);
     task
 }
 
-// 设置当前 CPU 上的任务（模拟调度，让 dispatch_syscall 能找到当前任务）
+// Set the current CPU's running task (simulates scheduling so dispatch_syscall can find it)
 fn set_current_task(kern: &Kernel, task: &Arc<Task>) {
     let mut cpus = kern.cpus.lock().unwrap();
     cpus[0] = Some(task.clone());
 }
 
-// 直接调用 dispatch_syscall（系统调用入口）
+// Directly call dispatch_syscall (system call entry point)
 fn call_syscall(kern: &Kernel, nr: usize, a0: usize, a1: usize, a2: usize,
                 a3: usize, a4: usize, a5: usize) -> Result<usize, &'static str> {
     kern.dispatch_syscall(nr, a0, a1, a2, a3, a4, a5)
 }
 
-// ---------- 测试用例 ----------
+// ---------- Test cases ----------
 
-// 1. 普通进程杀自己 → 允许（无需 CAP_KILL）
+// 1. Normal process kills itself → allowed (no CAP_KILL needed)
 #[test]
 fn test_kill_self_no_cap_allowed() {
     let kern = Kernel::new(64);
@@ -45,7 +48,7 @@ fn test_kill_self_no_cap_allowed() {
     let pid = task.id();
 
     let res = call_syscall(&kern, SYS_KILL, pid, 15, 0, 0, 0, 0);
-    assert!(res.is_ok(), "杀自己应被允许，但返回 {:?}", res);
+    assert!(res.is_ok(), "kill self should be allowed, but got {:?}", res);
 
     let sq = task.sig_queue.lock().unwrap();
     assert_eq!(sq.len(), 1);
@@ -54,7 +57,7 @@ fn test_kill_self_no_cap_allowed() {
     assert_eq!(*sender, pid as isize);
 }
 
-// 2. 普通进程杀其他进程 → 拒绝（EPERM）
+// 2. Normal process kills another process → denied (EPERM)
 #[test]
 fn test_kill_other_no_cap_denied() {
     let kern = Kernel::new(64);
@@ -66,26 +69,26 @@ fn test_kill_other_no_cap_denied() {
     let target_pid = target.id();
 
     let res = call_syscall(&kern, SYS_KILL, target_pid, 15, 0, 0, 0, 0);
-    assert_eq!(res, Err("eperm"), "无 CAP_KILL 杀别人应返回 EPERM");
+    assert_eq!(res, Err("eperm"), "without CAP_KILL, killing another should return EPERM");
 
     let sq = target.sig_queue.lock().unwrap();
-    assert_eq!(sq.len(), 0, "目标进程不应收到信号");
+    assert_eq!(sq.len(), 0, "target process should not receive any signal");
 }
 
-// 3. 拥有 CAP_KILL 的进程杀其他进程 → 允许
+// 3. Process with CAP_KILL kills another process → allowed
 #[test]
 fn test_kill_other_with_cap_allowed() {
     let kern = Kernel::new(64);
     kern.proc_init();
 
-    let caps = 1u64 << CAP_KILL;
-    let sender = create_task_with_caps(&kern, "sender", caps);
+    let caps_mask = 1u64 << CAP_KILL;
+    let sender = create_task_with_caps(&kern, "sender", caps_mask);
     let target = create_normal_task(&kern, "target");
     set_current_task(&kern, &sender);
     let target_pid = target.id();
 
     let res = call_syscall(&kern, SYS_KILL, target_pid, 15, 0, 0, 0, 0);
-    assert!(res.is_ok(), "有 CAP_KILL 杀别人应允许，但返回 {:?}", res);
+    assert!(res.is_ok(), "with CAP_KILL, killing another should be allowed, but got {:?}", res);
 
     let sq = target.sig_queue.lock().unwrap();
     assert_eq!(sq.len(), 1);
@@ -94,21 +97,28 @@ fn test_kill_other_with_cap_allowed() {
     assert_eq!(*sender_id, sender.id() as isize);
 }
 
-// 4. fork 子进程继承父进程的 caps
+// 4. fork child inherits parent's caps (according to CapSet::inherit logic)
 #[test]
 fn test_fork_inherits_caps() {
     let kern = Kernel::new(64);
     kern.proc_init();
 
-    let parent_caps = 1u64 << CAP_KILL;
-    let parent = create_task_with_caps(&kern, "parent", parent_caps);
+    let parent_caps_mask = 1u64 << CAP_KILL;
+    let parent = create_task_with_caps(&kern, "parent", parent_caps_mask);
     let child = kern.tasks.fork_task(&parent);
 
-    let child_caps = child.caps.load(Ordering::Relaxed);
-    assert_eq!(child_caps, parent_caps, "子进程应继承父进程的 caps");
+    // Get parent's CapSet and compute expected inheritance
+    let parent_guard = parent.caps.lock().unwrap();
+    let expected = CapSet::inherit(&parent_guard);
+    drop(parent_guard);
+
+    let child_guard = child.caps.lock().unwrap();
+    assert_eq!(child_guard.bits, expected.bits, "child's bits inheritance incorrect");
+    assert_eq!(child_guard.effective, expected.effective, "child's effective inheritance incorrect");
+    // ambient is expected to be 0, not checked here
 }
 
-// 5. 跨进程信号能正常递送（验证 has_sig 不再过滤发送者）
+// 5. Cross-process signal delivery works (verify has_sig no longer filters sender)
 #[test]
 fn test_cross_process_signal_delivery() {
     let kern = Kernel::new(64);
@@ -118,22 +128,22 @@ fn test_cross_process_signal_delivery() {
     let target = create_normal_task(&kern, "target");
     set_current_task(&kern, &sender);
 
-    // 发送信号
+    // Send signal
     let res = call_syscall(&kern, SYS_KILL, target.id(), 15, 0, 0, 0, 0);
     assert!(res.is_ok());
 
-    // 目标应检测到信号
-    assert!(target.has_sig(), "目标应检测到待处理信号");
+    // Target should detect pending signal
+    assert!(target.has_sig(), "target should detect pending signal");
 
-    // 屏蔽后应检测不到
+    // After masking, it should not detect
     {
         let mut mask = target.sig_mask.lock().unwrap();
-        *mask |= 1u64 << 15;  // 屏蔽 SIGTERM
+        *mask |= 1u64 << 15;  // mask SIGTERM
     }
-    assert!(!target.has_sig(), "屏蔽后不应检测到信号");
+    assert!(!target.has_sig(), "after masking, signal should not be detected");
 }
 
-// 6. 空信号（signo=0）杀别人也需要 CAP_KILL
+// 6. Null signal (signo=0) to another also needs CAP_KILL
 #[test]
 fn test_kill_0_other_no_cap_denied() {
     let kern = Kernel::new(64);
@@ -143,16 +153,16 @@ fn test_kill_0_other_no_cap_denied() {
     let target = create_normal_task(&kern, "target");
     set_current_task(&kern, &sender);
 
-    // 空信号杀别人，应该因为无 CAP_KILL 被拒绝
+    // Null signal to another should be denied due to lack of CAP_KILL
     let res = call_syscall(&kern, SYS_KILL, target.id(), 0, 0, 0, 0, 0);
-    assert_eq!(res, Err("eperm"), "无 CAP_KILL 杀别人（空信号）应返回 EPERM");
+    assert_eq!(res, Err("eperm"), "without CAP_KILL, null signal to another should return EPERM");
 
-    // 空信号杀自己应允许
+    // Null signal to self should be allowed
     let res_self = call_syscall(&kern, SYS_KILL, sender.id(), 0, 0, 0, 0, 0);
     assert!(res_self.is_ok());
 }
 
-// 7. init 进程受硬编码保护，不能被杀死（即使有 CAP_KILL）
+// 7. Init process is hardcoded protected, cannot be killed (even with CAP_KILL)
 #[test]
 fn test_init_cannot_be_killed() {
     let kern = Kernel::new(64);
@@ -163,5 +173,5 @@ fn test_init_cannot_be_killed() {
 
     let init_pid = 1;
     let res = call_syscall(&kern, SYS_KILL, init_pid, 15, 0, 0, 0, 0);
-    assert_eq!(res, Err("eperm"), "init 进程不能被杀死");
+    assert_eq!(res, Err("eperm"), "init process cannot be killed");
 }

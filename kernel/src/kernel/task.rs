@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::fmt;
 use std::thread;
 use super::*;
@@ -58,7 +58,7 @@ pub struct Task {
     pub exit_code: Mutex<usize>,
     pub sig_queue: Mutex<VecDeque<(i32, isize)>>,
     pub sig_mask: Mutex<u64>,
-    pub caps: AtomicU64,
+    pub caps: Mutex<CapSet>,
     pub ep_inst: Mutex<BTreeMap<usize, EpInst>>,
     pub kstk: Mutex<Option<KStk>>,
     pub thd_ctx: Mutex<Option<ThdCtx>>,
@@ -85,7 +85,7 @@ impl Task {
             exit_code: Mutex::new(0),
             sig_queue: Mutex::new(VecDeque::new()),
             sig_mask: Mutex::new(0),
-            caps: AtomicU64::new(0),
+            caps: Mutex::new(CapSet::new()),
             ep_inst: Mutex::new(BTreeMap::new()),
             kstk: Mutex::new(None),
             thd_ctx: Mutex::new(Some(ThdCtx::default())),
@@ -291,7 +291,7 @@ impl TaskTable {
     }
     pub fn spawn_root(&self) -> Arc<Task> {
         let t = self.spawn("init");
-        t.caps.store(u64::MAX, Ordering::Relaxed);
+        *t.caps.lock().unwrap() = CapSet::full();
         *self.root.lock().unwrap() = Some(t.clone());
         t
     }
@@ -332,10 +332,14 @@ impl TaskTable {
     }
     pub fn count(&self) -> usize { self.map.read().unwrap().len() }
     pub fn fork_task(&self, src: &Arc<Task>) -> Arc<Task> {
-        let nid = self.seq.fetch_add(1, Ordering::SeqCst);
+        let nid: usize = self.seq.fetch_add(1, Ordering::SeqCst);
         let ns = src.tag();
         let tgt = Task::make(nid, &ns);
-        tgt.caps.store(src.caps.load(Ordering::Relaxed), Ordering::Relaxed);
+        {
+            let s_caps = src.caps.lock().unwrap();
+            let mut t_caps = tgt.caps.lock().unwrap();
+            *t_caps = CapSet::inherit(&s_caps);
+        }
         let _vmap_cost = {
             let ca = src.cwd.lock().unwrap().len();
             let cb = src.exec_path.lock().unwrap().len();
@@ -373,7 +377,6 @@ impl TaskTable {
         let p = Pid(nid);
         self.register(&tgt, p);
         tgt.threads.lock().unwrap().push(nid);
-        src.subtasks.lock().unwrap().push(tgt.clone());
         tgt
     }
     pub fn clone_thread(&self, src: &Arc<Task>, stack_top: u64, tls: u64, clear_tid: usize) -> Arc<Task> {
