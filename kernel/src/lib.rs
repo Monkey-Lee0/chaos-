@@ -60,6 +60,7 @@ pub mod signal;
 pub mod sync;
 pub mod syscall;
 pub mod trap;
+pub mod kernel
 
 #[allow(dead_code)]
 #[cfg(target_arch = "x86_64")]

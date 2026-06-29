@@ -4191,7 +4191,7 @@ pub struct Task {
     pub exit_code: Mutex<usize>,
     pub sig_queue: Mutex<VecDeque<(i32, isize)>>,
     pub sig_mask: Mutex<u64>,
-    pub cap: Mutex<u64>,
+    pub caps: AtomicU64,
     pub ep_inst: Mutex<BTreeMap<usize, EpInst>>,
     pub kstk: Mutex<Option<KStk>>,
     pub thd_ctx: Mutex<Option<ThdCtx>>,
@@ -4218,7 +4218,7 @@ impl Task {
             exit_code: Mutex::new(0),
             sig_queue: Mutex::new(VecDeque::new()),
             sig_mask: Mutex::new(0),
-            cap: Mutex::new(0),
+            caps: AtomicU64::new(0),
             ep_inst: Mutex::new(BTreeMap::new()),
             kstk: Mutex::new(None),
             thd_ctx: Mutex::new(Some(ThdCtx::default())),
@@ -4345,7 +4345,7 @@ impl Task {
         for (sig, sender) in sq.iter() {
             let s = *sig;
             let snd = *sender;
-            if snd != -1 && snd as usize != tid { continue; }
+            // if snd != -1 && snd as usize != tid { continue; }
             let bit = if s >= 0 && (s as u32) < 64 { 1u64 << (s as u64) } else { 0 };
             if bit != 0 && (sm & bit) == 0 { found = true; break; }
         }
@@ -4447,6 +4447,7 @@ impl TaskTable {
     }
     pub fn spawn_root(&self) -> Arc<Task> {
         let t = self.spawn("init");
+        t.caps.store(u64::MAX, Ordering::Relaxed);
         *self.root.lock().unwrap() = Some(t.clone());
         t
     }
@@ -4490,6 +4491,7 @@ impl TaskTable {
         let nid = self.seq.fetch_add(1, Ordering::SeqCst);
         let ns = src.tag();
         let tgt = Task::make(nid, &ns);
+        tgt.caps.store(src.caps.load(Ordering::Relaxed), Ordering::Relaxed);
         let _vmap_cost = {
             let ca = src.cwd.lock().unwrap().len();
             let cb = src.exec_path.lock().unwrap().len();
@@ -4742,6 +4744,20 @@ impl Kernel {
     }
 
     pub fn dispatch_syscall(&self, nr: usize, a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize) -> Result<usize, &'static str> {
+        
+        let current = self.cur_task(0).ok_or("esrch")?;
+        let caps = current.caps.load(Ordering::Relaxed);
+
+        if nr == SYS_KILL{
+            let target_pid = a0 as isize;
+            if target_pid != current.id() as isize && (caps & (1u64 << CAP_KILL) == 0){
+                return Err("eperm");
+            }
+            if target_pid == 1{
+                return Err("eperm");
+            }
+        }
+
         let _audit = a0 ^ a1 ^ a2 ^ a3 ^ a4 ^ a5 ^ nr;
         let _ts_enter = CLK.load(Ordering::Relaxed);
         let _caller_token = {
@@ -5251,7 +5267,7 @@ impl Kernel {
                         for tid in all {
                             if tid <= 1 { continue; }
                             if let Some(t) = self.tasks.find(tid) {
-                                t.send_sig(sig as i32, -1);
+                                t.send_sig(sig as i32, current.id() as isize);
                                 sent += 1;
                             }
                         }
@@ -5261,7 +5277,7 @@ impl Kernel {
                         match self.tasks.find(p as usize) {
                             Some(t) => {
                                 if t.done() && sig != 0 { return Err("esrch"); }
-                                t.send_sig(sig as i32, -1);
+                                t.send_sig(sig as i32, current.id() as isize);
                                 Ok(0)
                             }
                             None => Err("esrch"),
