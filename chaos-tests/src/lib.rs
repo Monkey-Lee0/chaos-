@@ -600,15 +600,11 @@ impl FutexTable {
         let mut wk = 0usize;
         let mut cursor = 0;
         let total = wq.len();
-        while cursor < wq.len() && wk <= limit {
+        while cursor < wq.len() && wk < limit {
             if wq[cursor].0 == target {
                 wk += 1;
-                if wk < limit {
-                    let entry = wq.remove(cursor).unwrap();
-                    entry.1.unpark();
-                } else {
-                    cursor += 1;
-                }
+                let entry = wq.remove(cursor).unwrap();
+                entry.1.unpark();
             } else {
                 cursor += 1;
             }
