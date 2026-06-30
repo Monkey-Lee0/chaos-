@@ -29,8 +29,11 @@ impl CapSet {
 
     pub fn drop_cap(&mut self, cap: u32) {
         if cap < 64 {
-            self.bits &= !(1u64 << cap);
-            self.effective &= !(1u64 << cap);
+            let bit = 1u64 << cap;
+            self.bits &= !bit;
+            self.effective &= !bit;
+            // ambient must remain a subset of permitted (bits)
+            self.ambient &= !bit;
         }
     }
 
